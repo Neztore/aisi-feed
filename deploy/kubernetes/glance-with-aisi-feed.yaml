@@ -1,0 +1,69 @@
+# Example: run aisi-feed as a sidecar next to Glance. Containers in a pod share
+# localhost, so Glance reads the feed at http://localhost:8081/aisi.xml and no Service
+# is needed for it. Replace OWNER and the version, and merge into your own Glance manifests.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: glance
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: glance }
+  template:
+    metadata:
+      labels: { app: glance }
+    spec:
+      containers:
+        - name: glance
+          image: glanceapp/glance
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - { name: glance-config, mountPath: /app/config, readOnly: true }
+
+        - name: aisi-feed
+          image: ghcr.io/OWNER/aisi-feed:0.1.0
+          env:
+            - { name: BIND, value: "127.0.0.1" } # only Glance needs to reach it
+          ports:
+            - { name: feed, containerPort: 8081 }
+          # The probes call localhost because the feed binds 127.0.0.1. Kubelet httpGet
+          # probes go to the pod IP, so use exec. Drop BIND to use httpGet instead.
+          readinessProbe:
+            exec: { command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"] }
+            periodSeconds: 30
+          livenessProbe:
+            exec: { command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"] }
+            periodSeconds: 60
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+
+      volumes:
+        - name: glance-config
+          configMap:
+            name: glance-config
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glance-config
+data:
+  glance.yml: |
+    pages:
+      - name: Home
+        columns:
+          - size: full
+            widgets:
+              - type: rss
+                title: AISI
+                limit: 10
+                feeds:
+                  - url: http://localhost:8081/aisi.xml
+                    title: AISI Blog

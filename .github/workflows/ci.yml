@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  # On every push to main: work out the next version from Conventional Commits since the
+  # last tag, push the image with that version, then create the tag and GitHub release.
+  # Commits that aren't feat/fix/perf/refactor/test (or BREAKING CHANGE) don't release.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get next version
+        id: semver
+        uses: ietf-tools/semver-action@v1.12.0
+        with:
+          token: ${{ github.token }}
+          branch: main
+          noVersionBumpBehavior: silent
+          noNewCommitBehavior: silent
+
+      - name: Docker metadata
+        if: steps.semver.outputs.next != ''
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.semver.outputs.next }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.semver.outputs.next }}
+            type=semver,pattern={{major}},value=${{ steps.semver.outputs.next }},enable=${{ !startsWith(steps.semver.outputs.next, 'v0.') }}
+            type=raw,value=latest
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.semver.outputs.next != ''
+
+      - uses: docker/login-action@v4
+        if: steps.semver.outputs.next != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push image
+        if: steps.semver.outputs.next != ''
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create tag and release
+        if: steps.semver.outputs.next != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.semver.outputs.next }}
+          IMAGE_TAG: ${{ steps.semver.outputs.nextStrict }}
+        # --target creates the tag at this commit; --notes is prepended to the generated notes.
+        run: |
+          gh release create "$VERSION" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --latest \
+            --generate-notes \
+            --notes "Container image: \`ghcr.io/${GITHUB_REPOSITORY,,}:$IMAGE_TAG\`"
