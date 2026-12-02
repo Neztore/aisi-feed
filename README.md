@@ -5,6 +5,9 @@ The [UK AI Security Institute blog](https://www.aisi.gov.uk/blog) has no RSS fee
 Loads the blog every 3 hours and holds the posts in memory and exposes them as an RSS 2.0 feed at `/aisi.xml`.
 The feed returns the last 100 posts only and a link to read the articles themselves on official site.
 
+![img.png](cover.png)
+
+
 ## Run
 
 ```sh
